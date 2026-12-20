@@ -7,6 +7,11 @@ instalados em `~/.gemini/config/plugins/`, valida `hooks.json`, verifica colisõ
 plugins (erros) e sobreposições com `~/.agents/skills` (informativo), e executa ganchos opcionais
 `shared/doctor_ext.py --json` que plugins complementares forneçam.
 
+Plugins do usuário (o Core, os monolíticos antigos e os de mesmo dono de repositório GitHub ou mesmo
+autor do Core) passam por todas as checagens. Os de terceiros (ex.: plugins oficiais do Google) são
+checados também, mas seus problemas viram uma linha ℹ️ (detalhes no --json) e nunca mudam o código
+de saída; colisão de nome que envolve plugin do usuário continua erro.
+
 Uso: doctor.py [--json]
 Saída: ✅ ok, ℹ️ info, ⚠️ atenção, ❌ quebrado. Código de saída 1 se houver ❌.
 """
@@ -186,6 +191,49 @@ def _discover_installed_plugins():
     return found
 
 
+def _plugin_identity(plugin_dir):
+    """(dono do repositório GitHub, autor) do plugin.json, em minúsculas; None no que faltar."""
+    data = load_json(os.path.join(plugin_dir, "plugin.json"))
+    if not isinstance(data, dict):
+        return None, None
+    repo = data.get("repository")
+    if isinstance(repo, dict):
+        repo = repo.get("url")
+    owner = re.search(r"github\.com[/:]([^/\s]+)/", str(repo or ""), re.I)
+    author = data.get("author")
+    if isinstance(author, dict):
+        author = author.get("name")
+    author = str(author or "").strip().lower() or None
+    return (owner.group(1).lower() if owner else None), author
+
+
+def _own_plugins(installed_list):
+    """Plugins do usuário: o Core, os monolíticos antigos e os que têm o mesmo dono de repositório
+    GitHub ou o mesmo autor do Core. Os demais são de terceiros: o usuário não os edita."""
+    owner, author = _plugin_identity(SELF_ROOT)
+    if owner is None and author is None:
+        owner, author = _plugin_identity(INSTALLED)
+    own = {CORE_PLUGIN_NAME, *LEGACY_PLUGINS}
+    for name, inst_dir in installed_list:
+        p_owner, p_author = _plugin_identity(inst_dir)
+        if (owner and p_owner == owner) or (author and p_author == author):
+            own.add(name)
+    return own
+
+
+OWN_PLUGINS = _own_plugins(_discover_installed_plugins())
+THIRD_PARTY_NOTES = {}  # plugin de terceiros -> problemas achados (resumidos em summarize_third_party)
+
+
+def add_for(plugin, area, status, msg, fix=""):
+    """Resultado de checagem de um plugin. Do usuário: entra como está. De terceiros: ❌/⚠️ vira nota
+    resumida numa linha ℹ️ (detalhes no --json) e ✅ não é listado."""
+    if plugin in OWN_PLUGINS:
+        add(area, status, msg, fix)
+    elif status in ("❌", "⚠️"):
+        THIRD_PARTY_NOTES.setdefault(plugin, []).append(f"[{area}] {msg}")
+
+
 VAULT = _detect_vault()
 
 
@@ -222,19 +270,19 @@ def check_plugins():
 
     for name, inst_dir in installed_list:
         if os.path.islink(inst_dir):
-            add("plugin", "❌", f"{name}: instalado via link simbólico (Antigravity ignora symlinks)",
-                f"remover o link e rodar `agy plugin install <clone-de-{name}>`")
+            add_for(name, "plugin", "❌", f"{name}: instalado via link simbólico (Antigravity ignora symlinks)",
+                    f"remover o link e rodar `agy plugin install <clone-de-{name}>`")
 
         if plugins_map is not None:
             info = plugins_map.get(name)
             if not info:
-                add("plugin", "⚠️", f"{name} existe em {PLUGINS_DIR} mas não aparece em `agy plugin list`")
+                add_for(name, "plugin", "⚠️", f"{name} existe em {PLUGINS_DIR} mas não aparece em `agy plugin list`")
             elif not info.get("enabled"):
-                add("plugin", "⚠️" if name != CORE_PLUGIN_NAME else "❌",
-                    f"plugin {name} instalado mas desligado", f"agy plugin enable {name}")
+                add_for(name, "plugin", "⚠️" if name != CORE_PLUGIN_NAME else "❌",
+                        f"plugin {name} instalado mas desligado", f"agy plugin enable {name}")
             else:
-                add("plugin", "✅", f"{name} ligado ({len(info.get('skills', []))} skills, "
-                    f"{len(info.get('agents', []))} agentes)")
+                add_for(name, "plugin", "✅", f"{name} ligado ({len(info.get('skills', []))} skills, "
+                        f"{len(info.get('agents', []))} agentes)")
 
         clone = _detect_clone(name)
         if clone is None:
@@ -244,19 +292,19 @@ def check_plugins():
         else:
             changed = _diff_files(filecmp.dircmp(clone, inst_dir, ignore=COMPARE_IGNORED))
             if changed:
-                add("plugin", "⚠️", f"{name}: cópia instalada difere do clone em {len(changed)} arquivo(s): "
-                    + ", ".join(changed[:5]), f"agy plugin install {clone}")
+                add_for(name, "plugin", "⚠️", f"{name}: cópia instalada difere do clone em {len(changed)} arquivo(s): "
+                        + ", ".join(changed[:5]), f"agy plugin install {clone}")
             else:
-                add("plugin", "✅", f"{name}: cópia instalada idêntica ao clone")
+                add_for(name, "plugin", "✅", f"{name}: cópia instalada idêntica ao clone")
 
         code, out, err = run([AGY, "plugin", "validate", inst_dir, "--strict"], timeout=60)
         if code == 0:
-            add("plugin", "✅", f"{name}: agy plugin validate --strict passou")
+            add_for(name, "plugin", "✅", f"{name}: agy plugin validate --strict passou")
         else:
             tail = (out + err).strip().splitlines()
             msg = tail[-1][:200] if tail else "erro desconhecido"
-            add("plugin", "❌", f"{name}: agy plugin validate --strict falhou: {msg}",
-                f"agy plugin validate {clone or inst_dir} --strict")
+            add_for(name, "plugin", "❌", f"{name}: agy plugin validate --strict falhou: {msg}",
+                    f"agy plugin validate {clone or inst_dir} --strict")
 
 
 # ------------------------------------------------------------------ hooks de plugins
@@ -280,19 +328,19 @@ def check_plugin_hooks():
             continue
         data = load_json(path)
         if not isinstance(data, dict):
-            add("hooks", "❌", f"{name}: hooks.json não é JSON válido — nenhum hook do plugin dispara",
-                f"corrigir hooks.json no clone de {name} e reinstalar")
+            add_for(name, "hooks", "❌", f"{name}: hooks.json não é JSON válido — nenhum hook do plugin dispara",
+                    f"corrigir hooks.json no clone de {name} e reinstalar")
             continue
         scripts = sorted({m for c in _collect_hook_commands(data) for m in re.findall(r"\./hooks/[\w.-]+", c)})
         missing = [s for s in scripts if not os.path.isfile(os.path.join(inst_dir, *s[2:].split("/")))]
         if missing:
-            add("hooks", "❌", f"{name}: hooks.json cita script inexistente: {', '.join(missing)}",
-                f"restaurar o script em hooks/ no clone de {name} e reinstalar")
+            add_for(name, "hooks", "❌", f"{name}: hooks.json cita script inexistente: {', '.join(missing)}",
+                    f"restaurar o script em hooks/ no clone de {name} e reinstalar")
         else:
             enabled = sum(1 for v in data.values() if isinstance(v, dict) and v.get("enabled", True))
             disabled = sum(1 for v in data.values() if isinstance(v, dict) and not v.get("enabled", True))
             suffix = f" ({enabled} ativo(s), {disabled} desligado(s))" if disabled else f" ({enabled} ativo(s))"
-            add("hooks", "✅", f"{name}: hooks.json válido{suffix} e {len(scripts)} script(s) existem")
+            add_for(name, "hooks", "✅", f"{name}: hooks.json válido{suffix} e {len(scripts)} script(s) existem")
 
 
 # ------------------------------------------------------------------ MCP / vault
@@ -411,17 +459,19 @@ def check_skills_and_agents():
             fm = frontmatter(skill_md)
             name_m = re.search(r"^name:\s*(\S+)", fm, re.M) if fm else None
             if not fm or not name_m or not re.search(r"^description:\s*\S", fm, re.M):
-                add("skills", "❌", f"{skill_md}: frontmatter sem name/description", "corrigir o cabeçalho YAML")
+                add_for(plugin_name, "skills", "❌", f"{skill_md}: frontmatter sem name/description",
+                        "corrigir o cabeçalho YAML")
             elif name_m.group(1) != base:
-                add("skills", "⚠️", f"{skill_md}: name `{name_m.group(1)}` diferente da pasta `{base}`")
+                add_for(plugin_name, "skills", "⚠️", f"{skill_md}: name `{name_m.group(1)}` diferente da pasta `{base}`")
             rel_entry = os.path.relpath(entry, inst_dir).replace("\\", "/")
             local_names.setdefault(base, []).append(rel_entry)
             if not rel_entry.startswith(("projetos/", "projects/")):
                 global_skills.setdefault(base, []).append(plugin_name)
         for k, v in local_names.items():
             if len(v) > 1:
-                add("skills", "⚠️", f"{plugin_name}: skill `{k}` duplicada em {', '.join(v)}", "manter uma só")
-        add("skills", "✅", f"{plugin_name}: {len(local_names)} skill(s) com frontmatter válido")
+                add_for(plugin_name, "skills", "⚠️", f"{plugin_name}: skill `{k}` duplicada em {', '.join(v)}",
+                        "manter uma só")
+        add_for(plugin_name, "skills", "✅", f"{plugin_name}: {len(local_names)} skill(s) com frontmatter válido")
 
         if plugin_name == CORE_PLUGIN_NAME:
             if os.path.isfile(f"{inst_dir}/shared/regras.md"):
@@ -446,10 +496,10 @@ def check_skills_and_agents():
                 if not (os.path.exists(target_inst) or (target_self and os.path.exists(target_self))):
                     missing.add(f"{plugin_name}:{os.path.relpath(md, inst_dir)} → {target_plugin}{rel}")
         if missing:
-            add("skills", "❌", f"{plugin_name}: caminho de plugin citado que não existe: "
-                + "; ".join(sorted(missing)[:6]), "corrigir o caminho")
+            add_for(plugin_name, "skills", "❌", f"{plugin_name}: caminho de plugin citado que não existe: "
+                    + "; ".join(sorted(missing)[:6]), "corrigir o caminho")
         else:
-            add("skills", "✅", f"{plugin_name}: todo caminho de plugin citado existe")
+            add_for(plugin_name, "skills", "✅", f"{plugin_name}: todo caminho de plugin citado existe")
 
         # Agentes
         agent_files = sorted(glob.glob(f"{inst_dir}/agents/*.md"))
@@ -471,22 +521,25 @@ def check_skills_and_agents():
             if not re.search(r"^subagent:\s*true", fm, re.M):
                 bad.append(f"{base}: sem `subagent: true`")
         if bad:
-            add("agentes", "❌", f"{plugin_name}: " + "; ".join(bad[:6]),
-                "corrigir o frontmatter no clone e reinstalar")
+            add_for(plugin_name, "agentes", "❌", f"{plugin_name}: " + "; ".join(bad[:6]),
+                    "corrigir o frontmatter no clone e reinstalar")
         else:
-            add("agentes", "✅", f"{plugin_name}: {len(agent_files)} agente(s) com nível, ferramentas do registro e send_message")
+            add_for(plugin_name, "agentes", "✅",
+                    f"{plugin_name}: {len(agent_files)} agente(s) com nível, ferramentas do registro e send_message")
 
-    # Colisões entre plugins instalados lado a lado (sempre erro)
-    skill_collisions = {k: v for k, v in global_skills.items() if len(v) > 1}
-    agent_collisions = {k: v for k, v in global_agents.items() if len(v) > 1}
-    if skill_collisions:
-        desc = "; ".join(f"`{k}` ({', '.join(v)})" for k, v in sorted(skill_collisions.items()))
-        add("skills", "❌", f"colisão de skill entre plugins instalados: {desc}",
-            "manter cada nome de skill em apenas um plugin")
-    if agent_collisions:
-        desc = "; ".join(f"`{k}` ({', '.join(v)})" for k, v in sorted(agent_collisions.items()))
-        add("agentes", "❌", f"colisão de agente entre plugins instalados: {desc}",
-            "manter cada nome de agente em apenas um plugin")
+    # Colisões entre plugins instalados lado a lado: erro quando envolve plugin do usuário;
+    # só entre plugins de terceiros, informativo (o usuário não edita esses plugins).
+    for kind, area, table in (("skill", "skills", global_skills), ("agente", "agentes", global_agents)):
+        collisions = {k: v for k, v in table.items() if len(v) > 1}
+        mine = {k: v for k, v in collisions.items() if any(p in OWN_PLUGINS for p in v)}
+        theirs = {k: v for k, v in collisions.items() if k not in mine}
+        if mine:
+            desc = "; ".join(f"`{k}` ({', '.join(v)})" for k, v in sorted(mine.items()))
+            add(area, "❌", f"colisão de {kind} entre plugins instalados: {desc}",
+                f"manter cada nome de {kind} em apenas um plugin")
+        if theirs:
+            desc = "; ".join(f"`{k}` ({', '.join(v)})" for k, v in sorted(theirs.items()))
+            add(area, "ℹ️", f"colisão de {kind} só entre plugins de terceiros: {desc} — apenas informativo")
 
     # Sobreposição com skills standalone em ~/.agents/skills (informativo, nunca erro)
     standalone = _discover_standalone_skills()
@@ -500,8 +553,11 @@ def check_skills_and_agents():
 # ------------------------------------------------------------------ extensões de plugins
 
 def check_plugin_extensions():
-    """Executa ganchos opcionais `shared/doctor_ext.py --json` de quaisquer plugins instalados."""
+    """Executa ganchos opcionais `shared/doctor_ext.py --json` dos plugins do usuário instalados
+    (código de plugin de terceiros não é executado)."""
     for plugin_name, inst_dir in _discover_installed_plugins():
+        if plugin_name not in OWN_PLUGINS:
+            continue
         ext = os.path.join(inst_dir, "shared", "doctor_ext.py")
         if not os.path.isfile(ext):
             continue
@@ -517,6 +573,23 @@ def check_plugin_extensions():
             detail = (err or out).strip().splitlines()
             add(f"ext:{plugin_name}", "❌",
                 f"extensão {ext} retornou saída inválida (exit {code}): " + (detail[-1][:160] if detail else ""))
+
+
+# ------------------------------------------------------------------ plugins de terceiros
+
+def summarize_third_party():
+    """Uma linha ℹ️ para os plugins de terceiros; os problemas deles nunca mudam o código de saída."""
+    third = [name for name, _ in _discover_installed_plugins() if name not in OWN_PLUGINS]
+    if not third:
+        return
+    if THIRD_PARTY_NOTES:
+        parts = ", ".join(f"{n} ({len(v)})" for n, v in sorted(THIRD_PARTY_NOTES.items()))
+        add("terceiros", "ℹ️",
+            f"{len(third)} plugin(s) de terceiros fora do escopo; avisos em {len(THIRD_PARTY_NOTES)}: {parts}"
+            " — apenas informativo (detalhes em `doctor.py --json`)")
+        results[-1]["details"] = dict(sorted(THIRD_PARTY_NOTES.items()))
+    else:
+        add("terceiros", "ℹ️", f"{len(third)} plugin(s) de terceiros fora do escopo, sem avisos")
 
 
 # ------------------------------------------------------------------ segredos
@@ -552,7 +625,8 @@ def check_secrets():
 
 
 def main():
-    for fn in (check_plugins, check_plugin_hooks, check_mcp_vault, check_skills_and_agents, check_plugin_extensions, check_secrets):
+    for fn in (check_plugins, check_plugin_hooks, check_mcp_vault, check_skills_and_agents, check_plugin_extensions,
+               check_secrets, summarize_third_party):
         try:
             fn()
         except Exception as exc:  # um bloco quebrado não pode esconder os outros

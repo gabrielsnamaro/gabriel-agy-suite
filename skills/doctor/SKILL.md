@@ -25,10 +25,13 @@ Leva cerca de 10 segundos (a varredura de links do vault é a parte lenta). Cód
 | hooks | para todo plugin com `hooks.json`, valida o JSON e confere se todos os scripts `./hooks/...` citados existem |
 | mcp | token do MCP do Obsidian configurado em `~/.gemini/config/mcp_config.json` ou no plugin `mcp-tools-istefox` do vault, e se o servidor responde (`vault.py status`) |
 | vault | links quebrados e notas órfãs no vault ativo (via `vault.py links`) |
-| skills | frontmatter válido (`name` igual à pasta), duplicatas internas e colisões de nome entre plugins (erro ❌), sobreposições com `~/.agents/skills` (apenas informativo ℹ️), `shared/regras.md` presente e existência de todos os caminhos de plugin citados |
+| skills | frontmatter válido (`name` igual à pasta), duplicatas internas e colisões de nome entre plugins (erro ❌ quando envolve plugin do usuário; só entre plugins de terceiros, ℹ️), sobreposições com `~/.agents/skills` (apenas informativo ℹ️), `shared/regras.md` presente e existência de todos os caminhos de plugin citados |
 | agentes | `model` é nível (`pro`, `flash`, `flash_lite`, `inherit`); `tools` só com nomes aceitos pelo registro; `send_message` presente; `subagent: true`; sem colisões entre plugins |
-| extensões | executa automaticamente `shared/doctor_ext.py --json` de qualquer plugin complementar instalado |
+| extensões | executa automaticamente `shared/doctor_ext.py --json` dos plugins do usuário instalados (código de plugin de terceiros não é executado) |
 | segredos | permissão de `~/.secrets` e `mcp_config.json`, credenciais soltas em `~/Downloads`, segredos em texto puro em `~/.gemini/config/config.json` (só a regra, nunca o valor) |
+| terceiros | resumo numa linha ℹ️ dos problemas achados nos plugins de terceiros (detalhes em `--json`) |
+
+**Plugins do usuário × de terceiros.** São do usuário o `gabriel-agy-suite`, os monolíticos antigos (`agent-skills`, `antigravity-skills`) e todo plugin cujo `plugin.json` tem o mesmo dono de repositório GitHub ou o mesmo autor do Core. Os demais (ex.: plugins oficiais do Google) passam pelas mesmas checagens, mas o usuário não os edita: seus ❌/⚠️ viram a linha `ℹ️ [terceiros]` e nunca mudam o código de saída.
 
 O `agy plugin validate` não confere o campo `tools` dos agentes: nome fora do registro só falha quando o agente é chamado (`tool ... not found in registry`). Por isso a lista de nomes aceitos fica em `AGENT_TOOLS` no `doctor.py`.
 

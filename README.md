@@ -64,8 +64,10 @@ Additional domain- or team-specific plugins can be installed side-by-side under 
 
 When running `skills/doctor/scripts/doctor.py`, Core automatically:
 - validates all installed plugins under `~/.gemini/config/plugins/` and their `hooks.json` files;
-- checks for cross-plugin skill or subagent name collisions (reported as `❌` errors), while standalone overlaps in `~/.agents/skills/` are reported as `ℹ️` info only;
-- executes any optional `shared/doctor_ext.py --json` check script shipped by companion plugins.
+- checks for cross-plugin skill or subagent name collisions (reported as `❌` errors when one of your plugins is involved), while standalone overlaps in `~/.agents/skills/` are reported as `ℹ️` info only;
+- executes any optional `shared/doctor_ext.py --json` check script shipped by your companion plugins.
+
+Your plugins are Core, the legacy monolithic plugins, and any plugin whose `plugin.json` has the same GitHub repository owner or author as Core. Third-party plugins (for example, the official Google plugins) are still checked, but their problems are summarized in one `ℹ️ [terceiros]` line (details in `--json`) and never change the exit code; collisions only among third-party plugins are `ℹ️` too.
 
 ## Conventions
 
