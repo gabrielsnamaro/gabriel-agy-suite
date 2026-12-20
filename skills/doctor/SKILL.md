@@ -21,10 +21,11 @@ Leva cerca de 10 segundos (a varredura de links do vault é a parte lenta). Cód
 
 | Área | Checagem |
 |---|---|
-| plugin | `gabriel-agy-suite` e quaisquer plugins complementares em `~/.gemini/config/plugins/` instalados (sem symlink), ligados (`agy plugin list`), idênticos ao clone local quando encontrado, e passando em `agy plugin validate --strict` |
+| plugin | `gabriel-agy-suite` e quaisquer plugins complementares em `~/.gemini/config/plugins/` instalados (sem symlink), ligados (`agy plugin list`), idênticos ao clone local quando encontrado (`~/Workspace/pessoal/`, `~/AI_Workspace/`, etc.), sem plugins monolíticos antigos ativos e passando em `agy plugin validate --strict` |
+| hooks | para todo plugin com `hooks.json`, valida o JSON e confere se todos os scripts `./hooks/...` citados existem |
 | mcp | token do MCP do Obsidian configurado em `~/.gemini/config/mcp_config.json` ou no plugin `mcp-tools-istefox` do vault, e se o servidor responde (`vault.py status`) |
 | vault | links quebrados e notas órfãs no vault ativo (via `vault.py links`) |
-| skills | frontmatter válido (`name` igual à pasta), duplicatas internas e colisões de nome entre plugins, `shared/regras.md` presente, e existência de todos os caminhos de plugin citados |
+| skills | frontmatter válido (`name` igual à pasta), duplicatas internas e colisões de nome entre plugins (erro ❌), sobreposições com `~/.agents/skills` (apenas informativo ℹ️), `shared/regras.md` presente e existência de todos os caminhos de plugin citados |
 | agentes | `model` é nível (`pro`, `flash`, `flash_lite`, `inherit`); `tools` só com nomes aceitos pelo registro; `send_message` presente; `subagent: true`; sem colisões entre plugins |
 | extensões | executa automaticamente `shared/doctor_ext.py --json` de qualquer plugin complementar instalado |
 | segredos | permissão de `~/.secrets` e `mcp_config.json`, credenciais soltas em `~/Downloads`, segredos em texto puro em `~/.gemini/config/config.json` (só a regra, nunca o valor) |

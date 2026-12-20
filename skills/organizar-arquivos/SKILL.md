@@ -45,7 +45,7 @@ se enxergam entre si.
   (`.git` presente) — repositório tem histórico, pasta solta não tem.
 - Montar o **inventário de identidade** de cada item: remote git, identificador de projeto,
   `name` do `package.json` / `pyproject.toml`, nome da pasta. Fazer o mesmo nas raízes onde costuma estar a
-  cópia canônica (`~/AI_Workspace/` no Linux; `C:\projetos\` no Windows; ou raízes definidas por plugins complementares).
+  cópia canônica (`~/Workspace/pessoal/` ou `~/AI_Workspace/` no Linux; `C:\projetos\` no Windows; ou raízes definidas por plugins complementares).
 - Cruzar o inventário: mesmo remote ou mesmo projeto/nome = candidata a duplicata,
   com o caminho da outra cópia ao lado.
 - Consultar o vault (R19): a pasta pode ter nota explicando por que existe. A nota

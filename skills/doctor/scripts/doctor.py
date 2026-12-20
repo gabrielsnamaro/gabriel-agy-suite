@@ -3,11 +3,12 @@
 Só lê; não corrige nada. Nunca imprime valor de segredo.
 
 Descobre automaticamente o plugin Core (`gabriel-agy-suite`) e quaisquer plugins complementares
-instalados em `~/.gemini/config/plugins/`, verifica colisões de nomes entre plugins e executa
-ganchos opcionais `shared/doctor_ext.py --json` que plugins complementares forneçam.
+instalados em `~/.gemini/config/plugins/`, valida `hooks.json`, verifica colisões de nomes entre
+plugins (erros) e sobreposições com `~/.agents/skills` (informativo), e executa ganchos opcionais
+`shared/doctor_ext.py --json` que plugins complementares forneçam.
 
 Uso: doctor.py [--json]
-Saída: ✅ ok, ⚠️ atenção, ❌ quebrado. Código de saída 1 se houver ❌.
+Saída: ✅ ok, ℹ️ info, ⚠️ atenção, ❌ quebrado. Código de saída 1 se houver ❌.
 """
 import filecmp
 import glob
@@ -28,7 +29,9 @@ for _stream in (sys.stdout, sys.stderr):
 
 HOME = os.path.expanduser("~")
 CORE_PLUGIN_NAME = "gabriel-agy-suite"
+LEGACY_PLUGINS = ("agent-skills", "antigravity-skills")
 PLUGINS_DIR = f"{HOME}/.gemini/config/plugins"
+STANDALONE_SKILLS_DIR = f"{HOME}/.agents/skills"
 INSTALLED = f"{PLUGINS_DIR}/{CORE_PLUGIN_NAME}"
 SELF_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 MCP_CONFIG = f"{HOME}/.gemini/config/mcp_config.json"
@@ -41,9 +44,11 @@ MODEL_TIERS = {"pro", "flash", "flash_lite", "inherit"}
 # Ferramentas que um subagente consegue iniciar. O `agy plugin validate` não confere o campo
 # `tools`: nome fora do registro só falha na chamada ("tool ... not found in registry").
 AGENT_TOOLS = {
-    "view_file", "write_file", "edit_file", "run_command", "manage_task",
+    "read_file", "view_file", "write_file", "edit_file", "run_command", "manage_task",
     "read_url_content", "search_web", "send_message", "grep_search",
     "list_dir", "find_by_name", "write_to_file", "replace_file_content",
+    "ask_question", "update_steps", "invoke_subagent", "define_subagent",
+    "manage_subagents", "schedule", "run_workflow", "swarm",
 }
 COMPARE_IGNORED = [".git", "__pycache__"]
 
@@ -82,11 +87,53 @@ def frontmatter(path):
         return None
 
 
+def _vault_from_registry():
+    """Lê o vault `default` de ~/.config/obsidian-vaults.json (ou OBSIDIAN_VAULTS_CONFIG)."""
+    cfg_path = os.path.expanduser(
+        os.environ.get("OBSIDIAN_VAULTS_CONFIG", "~/.config/obsidian-vaults.json")
+    )
+    data = load_json(cfg_path)
+    if not isinstance(data, dict):
+        return None
+    vaults = data.get("vaults")
+    if not isinstance(vaults, dict):
+        return None
+    default_name = str(data.get("default") or "main").strip().lower()
+    entry = None
+    for k, v in vaults.items():
+        if str(k).strip().lower() == default_name:
+            entry = v
+            break
+    if entry is None:
+        return None
+    raw_paths = []
+    if isinstance(entry, str):
+        raw_paths = [entry]
+    elif isinstance(entry, list):
+        raw_paths = [str(p) for p in entry]
+    elif isinstance(entry, dict):
+        rp = entry.get("paths")
+        if isinstance(rp, str):
+            raw_paths = [rp]
+        elif isinstance(rp, list):
+            raw_paths = [str(p) for p in rp]
+        elif isinstance(entry.get("path"), str):
+            raw_paths = [entry["path"]]
+    for raw in raw_paths:
+        expanded = os.path.expanduser(raw)
+        if os.path.isdir(expanded):
+            return expanded
+    return None
+
+
 def _detect_vault():
-    """Detecta a raiz do vault Obsidian ativo (respeitando env, vaults padrão e obsidian.json)."""
+    """Detecta a raiz do vault Obsidian ativo (alinhado com vault.py)."""
     env_vault = os.environ.get("OBSIDIAN_VAULT")
     if env_vault and os.path.isdir(os.path.expanduser(env_vault)):
         return os.path.expanduser(env_vault)
+    from_registry = _vault_from_registry()
+    if from_registry:
+        return from_registry
     for c in (
         f"{HOME}/Knowledge/Main_Vault/Main Vault",
         f"{HOME}/Documents/Base_de_Conhecimento",
@@ -113,8 +160,9 @@ def _detect_vault():
 
 
 def _detect_clone(plugin_name):
-    """Detecta o clone local de um plugin pelo nome."""
+    """Detecta o clone local de um plugin pelo nome (suporta ~/Workspace/pessoal, ~/AI_Workspace, etc.)."""
     for c in (
+        f"{HOME}/Workspace/pessoal/{plugin_name}",
         f"{HOME}/AI_Workspace/{plugin_name}",
         f"{HOME}/dev/pessoal/{plugin_name}",
         f"C:/projetos/Projetos_Pessoais/{plugin_name}",
@@ -160,11 +208,17 @@ def check_plugins():
             plugins_map = None
 
     installed_list = _discover_installed_plugins()
+    installed_names = {name for name, _ in installed_list}
     if plugins_map is None:
         add("plugin", "❌", "não foi possível rodar `agy plugin list`", f"conferir o agy em {AGY}")
     elif CORE_PLUGIN_NAME not in plugins_map:
-        clone = _detect_clone(CORE_PLUGIN_NAME) or f"{HOME}/AI_Workspace/{CORE_PLUGIN_NAME}"
+        clone = _detect_clone(CORE_PLUGIN_NAME) or f"{HOME}/Workspace/pessoal/{CORE_PLUGIN_NAME}"
         add("plugin", "❌", f"plugin {CORE_PLUGIN_NAME} não está instalado", f"agy plugin install {clone}")
+
+    for old in LEGACY_PLUGINS:
+        if old in installed_names or (plugins_map and old in plugins_map):
+            add("plugin", "⚠️", f"plugin monolítico antigo `{old}` ainda instalado ao lado de `{CORE_PLUGIN_NAME}`",
+                f"agy plugin uninstall {old}")
 
     for name, inst_dir in installed_list:
         if os.path.islink(inst_dir):
@@ -185,8 +239,8 @@ def check_plugins():
         clone = _detect_clone(name)
         if clone is None:
             if name == CORE_PLUGIN_NAME:
-                add("plugin", "⚠️", f"clone de {name} não encontrado (esperado em ~/AI_Workspace/{name})",
-                    f"clonar o repositório para editar o plugin na fonte")
+                add("plugin", "⚠️", f"clone de {name} não encontrado (esperado em ~/Workspace/pessoal/{name} ou ~/AI_Workspace/{name})",
+                    "clonar o repositório para editar o plugin na fonte")
         else:
             changed = _diff_files(filecmp.dircmp(clone, inst_dir, ignore=COMPARE_IGNORED))
             if changed:
@@ -203,6 +257,42 @@ def check_plugins():
             msg = tail[-1][:200] if tail else "erro desconhecido"
             add("plugin", "❌", f"{name}: agy plugin validate --strict falhou: {msg}",
                 f"agy plugin validate {clone or inst_dir} --strict")
+
+
+# ------------------------------------------------------------------ hooks de plugins
+
+def _collect_hook_commands(node):
+    """Todo valor de chave `command` do hooks.json, em qualquer nível de aninhamento."""
+    if isinstance(node, dict):
+        found = [v for k, v in node.items() if k == "command" and isinstance(v, str)]
+        for v in node.values():
+            found += _collect_hook_commands(v)
+        return found
+    if isinstance(node, list):
+        return [c for item in node for c in _collect_hook_commands(item)]
+    return []
+
+
+def check_plugin_hooks():
+    for name, inst_dir in _discover_installed_plugins():
+        path = os.path.join(inst_dir, "hooks.json")
+        if not os.path.isfile(path):
+            continue
+        data = load_json(path)
+        if not isinstance(data, dict):
+            add("hooks", "❌", f"{name}: hooks.json não é JSON válido — nenhum hook do plugin dispara",
+                f"corrigir hooks.json no clone de {name} e reinstalar")
+            continue
+        scripts = sorted({m for c in _collect_hook_commands(data) for m in re.findall(r"\./hooks/[\w.-]+", c)})
+        missing = [s for s in scripts if not os.path.isfile(os.path.join(inst_dir, *s[2:].split("/")))]
+        if missing:
+            add("hooks", "❌", f"{name}: hooks.json cita script inexistente: {', '.join(missing)}",
+                f"restaurar o script em hooks/ no clone de {name} e reinstalar")
+        else:
+            enabled = sum(1 for v in data.values() if isinstance(v, dict) and v.get("enabled", True))
+            disabled = sum(1 for v in data.values() if isinstance(v, dict) and not v.get("enabled", True))
+            suffix = f" ({enabled} ativo(s), {disabled} desligado(s))" if disabled else f" ({enabled} ativo(s))"
+            add("hooks", "✅", f"{name}: hooks.json válido{suffix} e {len(scripts)} script(s) existem")
 
 
 # ------------------------------------------------------------------ MCP / vault
@@ -286,6 +376,18 @@ def check_mcp_vault():
 
 # ------------------------------------------------------------------ skills e agentes
 
+def _discover_standalone_skills():
+    """Lista nomes de skills standalone em ~/.agents/skills/ (symlinks ou pastas reais)."""
+    names = set()
+    if not os.path.isdir(STANDALONE_SKILLS_DIR):
+        return names
+    for entry in os.listdir(STANDALONE_SKILLS_DIR):
+        full = os.path.join(STANDALONE_SKILLS_DIR, entry)
+        if os.path.isdir(full) and os.path.isfile(os.path.join(full, "SKILL.md")):
+            names.add(entry)
+    return names
+
+
 def check_skills_and_agents():
     installed_list = _discover_installed_plugins()
     if not installed_list:
@@ -295,7 +397,11 @@ def check_skills_and_agents():
     global_agents = {}
 
     for plugin_name, inst_dir in installed_list:
-        skill_dirs = sorted(glob.glob(f"{inst_dir}/skills/*") + glob.glob(f"{inst_dir}/projetos/*/skills/*"))
+        skill_dirs = sorted(
+            glob.glob(f"{inst_dir}/skills/*")
+            + glob.glob(f"{inst_dir}/projetos/*/skills/*")
+            + glob.glob(f"{inst_dir}/projects/*/skills/*")
+        )
         local_names = {}
         for entry in skill_dirs:
             base = os.path.basename(entry)
@@ -308,9 +414,9 @@ def check_skills_and_agents():
                 add("skills", "❌", f"{skill_md}: frontmatter sem name/description", "corrigir o cabeçalho YAML")
             elif name_m.group(1) != base:
                 add("skills", "⚠️", f"{skill_md}: name `{name_m.group(1)}` diferente da pasta `{base}`")
-            rel_entry = os.path.relpath(entry, inst_dir)
+            rel_entry = os.path.relpath(entry, inst_dir).replace("\\", "/")
             local_names.setdefault(base, []).append(rel_entry)
-            if not rel_entry.startswith("projetos" + os.sep) and not rel_entry.startswith("projetos/"):
+            if not rel_entry.startswith(("projetos/", "projects/")):
                 global_skills.setdefault(base, []).append(plugin_name)
         for k, v in local_names.items():
             if len(v) > 1:
@@ -333,6 +439,8 @@ def check_skills_and_agents():
                 rel = rel.rstrip(".")
                 if "<" in rel or "*" in rel:
                     continue
+                if target_plugin in LEGACY_PLUGINS:
+                    continue  # menções documentais de migração (ex.: README)
                 target_inst = os.path.join(PLUGINS_DIR, target_plugin) + rel
                 target_self = (SELF_ROOT + rel) if target_plugin == CORE_PLUGIN_NAME else ""
                 if not (os.path.exists(target_inst) or (target_self and os.path.exists(target_self))):
@@ -368,7 +476,7 @@ def check_skills_and_agents():
         else:
             add("agentes", "✅", f"{plugin_name}: {len(agent_files)} agente(s) com nível, ferramentas do registro e send_message")
 
-    # Colisões entre plugins instalados lado a lado
+    # Colisões entre plugins instalados lado a lado (sempre erro)
     skill_collisions = {k: v for k, v in global_skills.items() if len(v) > 1}
     agent_collisions = {k: v for k, v in global_agents.items() if len(v) > 1}
     if skill_collisions:
@@ -379,6 +487,14 @@ def check_skills_and_agents():
         desc = "; ".join(f"`{k}` ({', '.join(v)})" for k, v in sorted(agent_collisions.items()))
         add("agentes", "❌", f"colisão de agente entre plugins instalados: {desc}",
             "manter cada nome de agente em apenas um plugin")
+
+    # Sobreposição com skills standalone em ~/.agents/skills (informativo, nunca erro)
+    standalone = _discover_standalone_skills()
+    overlap = sorted(set(global_skills.keys()) & standalone)
+    if overlap:
+        preview = ", ".join(overlap[:8]) + (f" (+{len(overlap) - 8})" if len(overlap) > 8 else "")
+        add("skills", "ℹ️",
+            f"{len(overlap)} skill(s) de plugin também existem em ~/.agents/skills ({preview}) — apenas informativo (standalone mantido intacto)")
 
 
 # ------------------------------------------------------------------ extensões de plugins
@@ -436,7 +552,7 @@ def check_secrets():
 
 
 def main():
-    for fn in (check_plugins, check_mcp_vault, check_skills_and_agents, check_plugin_extensions, check_secrets):
+    for fn in (check_plugins, check_plugin_hooks, check_mcp_vault, check_skills_and_agents, check_plugin_extensions, check_secrets):
         try:
             fn()
         except Exception as exc:  # um bloco quebrado não pode esconder os outros
@@ -444,10 +560,11 @@ def main():
     if "--json" in sys.argv:
         print(json.dumps(results, ensure_ascii=False, indent=2))
     else:
-        order = {"❌": 0, "⚠️": 1, "✅": 2}
+        order = {"❌": 0, "⚠️": 1, "ℹ️": 2, "✅": 3}
         n = {s: sum(r["status"] == s for r in results) for s in order}
-        print(f"doctor — {n['❌']} quebrado(s), {n['⚠️']} atenção, {n['✅']} ok\n")
-        for r in sorted(results, key=lambda r: order[r["status"]]):
+        info_part = f", {n['ℹ️']} info" if n["ℹ️"] else ""
+        print(f"doctor — {n['❌']} quebrado(s), {n['⚠️']} atenção{info_part}, {n['✅']} ok\n")
+        for r in sorted(results, key=lambda r: order.get(r["status"], 9)):
             print(f"{r['status']} [{r['area']}] {r['msg']}" + (f"\n     → {r['fix']}" if r["fix"] else ""))
     sys.exit(1 if any(r["status"] == "❌" for r in results) else 0)
 

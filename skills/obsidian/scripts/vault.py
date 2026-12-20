@@ -717,6 +717,7 @@ def cmd_use(args):
     if not args.target:
         mode = _read_active_mode()
         print(f"modo gravado: {mode} ({ACTIVE_VAULT_FILE})")
+        print(f"vault padrão (auto): {DEFAULT_VAULT_NAME}")
         print(f"vault resolvido: {VAULT_NAME} -> {VAULT} ({VAULT_MODE})")
         if os.path.isfile(VAULTS_CONFIG_FILE):
             print(f"config extra: {VAULTS_CONFIG_FILE}")
@@ -730,9 +731,13 @@ def cmd_use(args):
 
 
 def cmd_toggle(args):
-    names = _registered_vault_names()
+    names = [
+        n for n in _registered_vault_names()
+        if _named_vault_path(n) and os.path.isdir(_named_vault_path(n))
+    ]
     if len(names) < 2:
-        print(f"apenas um vault registrado ({names[0]} -> {VAULT}); "
+        current = names[0] if names else VAULT_NAME
+        print(f"apenas um vault existente registrado ({current} -> {VAULT}); "
               f"registre vaults adicionais em {VAULTS_CONFIG_FILE} para alternar.")
         return
     idx = names.index(VAULT_NAME) if VAULT_NAME in names else -1

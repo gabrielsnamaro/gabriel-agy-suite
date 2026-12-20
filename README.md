@@ -6,7 +6,8 @@ This repository is the canonical source of the plugin: skills, subagents, rules,
 
 | Folder | Contents |
 |---|---|
-| `rules/AGENTS.md` | Always-on plugin rule (language convention, rule `R0`) |
+| `rules/AGENTS.md` | Always-on plugin rule (language convention `R0`, Wayland `wl-copy` note) |
+| `hooks.json` & `hooks/` | Optional lifecycle hooks (`obsidian-mcp-start` → `hooks/obsidian_mcp_start.py`, shipped with `"enabled": false` by default) |
 | `shared/regras.md` | Universal rules (`R0–R29`) and ambiguity alerts (`A1–A11`) referenced by all skills and subagents |
 | `skills/<name>/` | Global skills (`SKILL.md` and optional `scripts/`) |
 | `agents/<name>.md` | Subagents invoked by skills via `invoke_subagent` |
@@ -28,8 +29,9 @@ git commit -m "<tipo>: <resumo>"
 ## Install on Another Machine
 
 ```bash
-git clone https://github.com/gabrielsnamaro/gabriel-agy-suite ~/AI_Workspace/gabriel-agy-suite
-agy plugin install ~/AI_Workspace/gabriel-agy-suite
+# Personal workspace (either ~/Workspace/pessoal or ~/AI_Workspace works automatically with doctor.py)
+git clone https://github.com/gabrielsnamaro/gabriel-agy-suite ~/Workspace/pessoal/gabriel-agy-suite
+agy plugin install ~/Workspace/pessoal/gabriel-agy-suite
 ```
 
 ## Optional Multi-Vault Configuration (`vault.py`)
@@ -50,15 +52,19 @@ To register extra vaults on a specific machine (for example, a separate work vau
 }
 ```
 
-When present, `vault.py --vault <name>`, `vault.py use <name> --sync-mcp`, `vault.py toggle --sync-mcp`, and `auto` directory-based routing automatically discover all registered vaults.
+When present, `vault.py --vault <name>`, `vault.py use <name> --sync-mcp`, `vault.py toggle --sync-mcp`, and `auto` directory-based routing automatically discover all registered vaults. On machines without a personal `main` vault, set `"default": "<vault-name>"` so `auto` resolves directly to that vault everywhere (without a config file, `auto` falls back to Obsidian's `obsidian.json`, while an explicit `--vault main` points to the non-existent default `main` path).
+
+## Optional Obsidian MCP Auto-Start Hook (`hooks/obsidian_mcp_start.py`)
+
+This plugin ships `hooks/obsidian_mcp_start.py` and registers `obsidian-mcp-start` in `hooks.json` with `"enabled": false` by default. When enabled, it launches Obsidian (in headless `xvfb-run` mode on Linux when available) whenever the local MCP Connector port (`127.0.0.1:27200`) is down. On Linux, `python3 hooks/obsidian_mcp_start.py --open-visible %U` stops any hidden instance and opens Obsidian with a normal window.
 
 ## Companion Add-On Plugins
 
 Additional domain- or team-specific plugins can be installed side-by-side under `~/.gemini/config/plugins/<other-plugin>/`. Antigravity merges `rules/AGENTS.md`, `skills/`, and `agents/` across enabled plugins.
 
 When running `skills/doctor/scripts/doctor.py`, Core automatically:
-- validates all installed plugins under `~/.gemini/config/plugins/`;
-- checks for cross-plugin skill or subagent name collisions;
+- validates all installed plugins under `~/.gemini/config/plugins/` and their `hooks.json` files;
+- checks for cross-plugin skill or subagent name collisions (reported as `❌` errors), while standalone overlaps in `~/.agents/skills/` are reported as `ℹ️` info only;
 - executes any optional `shared/doctor_ext.py --json` check script shipped by companion plugins.
 
 ## Conventions

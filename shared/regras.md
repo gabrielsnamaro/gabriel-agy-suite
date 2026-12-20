@@ -77,8 +77,8 @@ tornar a suposição visível e seguir.
 
 ## Contexto do ambiente pessoal
 
-- **Linux principal (`~`):**
-  - Workspace principal: `~/AI_Workspace/` (clone deste plugin em `~/AI_Workspace/gabriel-agy-suite`).
+- **Linux (`~`):**
+  - Workspaces pessoais: `~/Workspace/pessoal/` ou `~/AI_Workspace/` (clone deste plugin em `~/Workspace/pessoal/gabriel-agy-suite` ou `~/AI_Workspace/gabriel-agy-suite`).
   - Vault Obsidian (`main`): `~/Knowledge/Main_Vault/Main Vault` — layout em inglês com 7 setores, navegação começando em `00 - Meta/Home.md` (setores: `00 - Meta/`, `10 - Career & Skills/`, `20 - Engineering & Systems/`, `30 - Academic (PUC Minas)/`, `40 - Projects/`, `50 - Personal/`, `90 - Archive/`). MCP `mcp-tools-istefox` no broker `http://127.0.0.1:27200/mcp` (porta direta `27201`), com fallback automático para o disco.
   - Vaults extras opcionais (por máquina): registrados fora do Git em `~/.config/obsidian-vaults.json` (ou via variável `OBSIDIAN_VAULTS_CONFIG`).
 - **Windows (`C:\projetos\`):**
@@ -90,4 +90,4 @@ tornar a suposição visível e seguir.
 - Os subagentes citados nas skills são os agentes deste plugin, em `~/.gemini/config/plugins/gabriel-agy-suite/agents/`, chamados pelo nome com `invoke_subagent`. Chamadas independentes vão em paralelo; se a sessão não permitir, uma depois da outra.
 - O nível do modelo vem no arquivo de cada agente (`inherit`, `pro`, `flash`, `flash_lite`). Não passar `Model` no `invoke_subagent`.
 - Agente que o `invoke_subagent` não encontra: criar com `define_subagent` a partir do arquivo dele, com o corpo como prompt, o mesmo nível e `EnableWriteTools: true` se ele grava arquivos.
-- Não há hooks neste plugin: checagens pré-comando ficam a cargo da própria sessão ou de plugins complementares instalados na máquina.
+- O plugin inclui `hooks.json` com o hook opcional `obsidian-mcp-start` (`hooks/obsidian_mcp_start.py`, desligado por padrão via `"enabled": false`); checagens específicas de domínio ficam a cargo da própria sessão ou de plugins complementares instalados na máquina.

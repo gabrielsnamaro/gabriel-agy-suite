@@ -1,0 +1,24 @@
+{
+  "obsidian-mcp-start": {
+    "enabled": false,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/obsidian_mcp_start.py --host antigravity || python ./hooks/obsidian_mcp_start.py --host antigravity",
+        "timeout": 30
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|mcp__mcp-tools-istefox__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/obsidian_mcp_start.py --host antigravity || python ./hooks/obsidian_mcp_start.py --host antigravity",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

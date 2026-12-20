@@ -1,8 +1,8 @@
 {
   "name": "gabriel-agy-suite",
   "displayName": "Gabriel's Antigravity Suite",
-  "version": "3.0.0",
-  "description": "General engineering, personal, academic, and Obsidian knowledge-base skills and subagents for Antigravity.",
+  "version": "3.1.0",
+  "description": "General engineering, personal, academic, and Obsidian knowledge-base skills, subagents, and optional hooks for Antigravity.",
   "author": {
     "name": "Gabriel Amaro"
   },

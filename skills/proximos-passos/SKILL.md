@@ -19,7 +19,7 @@ Em paralelo, sem fatiar leitura (R13):
 | Planos ativos | `PLANO_*.md` na raiz e `docs/plano-*.md`, com `Status` diferente de `concluído` |
 | Vault | nota canônica do subprojeto (seção "Espelho no Obsidian" do `AGENTS.md`): o corpo (estado atual, pendências) e o `## Histórico` só para ver o que mudou por último (R29) |
 | Git | `git log --oneline -20` e `git status --short` |
-| Pendências do plugin | `~/AI_Workspace/gabriel-agy-suite/README.md` (Linux) ou `C:\projetos\Projetos_Pessoais\gabriel-agy-suite\README.md` (Windows), se a pergunta for sobre a infraestrutura de agentes |
+| Pendências do plugin | `~/Workspace/pessoal/gabriel-agy-suite/README.md` ou `~/AI_Workspace/gabriel-agy-suite/README.md` (Linux) ou `C:\projetos\Projetos_Pessoais\gabriel-agy-suite\README.md` (Windows), se a pergunta for sobre a infraestrutura de agentes |
 
 Nos planos, contar `F<n>` feitas/pendentes, `V<n>` ainda não conferidas e `D<n>` sem resposta,
 usando os mesmos códigos na resposta (com a legenda numa linha, se o usuário não estiver no
