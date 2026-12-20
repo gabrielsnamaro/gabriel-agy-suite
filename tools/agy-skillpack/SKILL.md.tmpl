@@ -1,0 +1,50 @@
+---
+name: skillpack
+description: Switches the active Antigravity skill pack — `mine` (your plugins), `tlc` (the Tech Leads Club list only) or `both` — and shows status, the skills of each pack, or new Tech Leads Club commits. Use only when the user explicitly asks to run or check `/skillpack`.
+---
+
+# Switch the Antigravity skill pack
+
+This skill only runs the tool and reports. The tool owns the generated plugins, plugin enable/disable state, and `~/.gemini/skillpack.json`.
+
+## 1. Run the tool
+
+With `run_command`, run exactly:
+
+```bash
+python3 ~/.gemini/config/plugins/gabriel-agy-suite/tools/agy-skillpack/skillpack.py <arguments>
+```
+
+- With no arguments the tool shows `status`.
+- Supported arguments: `mine | tlc | both | use <pack> [--dry-run] | status | list [pack] | update tlc [--apply]`.
+- Pass only the arguments the user asked for. Never add `--apply` or a pack name the user did not ask for; run `update tlc --apply` only when the user explicitly asked for `--apply`.
+
+## 2. Report in a few lines
+
+- The active pack after the command, which plugins are enabled/disabled, and the skill counts.
+- Any standalone skills reported in `~/.agents/skills` (for `status`).
+- Every `warn` and `error` line verbatim. Do not paste the whole `ok` list.
+
+## 3. After switching to a pack
+
+Tell the user:
+
+- In open Antigravity sessions, skills, subagents, and rules take effect on the next turn (run `/skills reload` in the CLI TUI if slash-command completion needs refreshing); start a new session so lifecycle hooks match the new pack too.
+- In `tlc` mode, rules and hooks from your plugins (for example `obsidian-mcp-start`, `vault-reminder`, `pre-clasp-push`) are off. `/skillpack mine` switches back.
+
+## Exit codes
+
+- `2`: bad usage or configuration (including name collisions or corrupt `~/.gemini/skillpack.json`). Nothing changed. Show the error and supported arguments.
+- `1`: an action failed midway and the state was not saved (or `update tlc` was refused because the TLC clone has local changes). Show the error and suggest running the same command again after fixing the cause.
+
+Never fix files by hand: do not edit `~/.gemini/config/config.json`, `~/.gemini/skillpack.json`, or generated plugin folders yourself.
+
+## What each pack enables
+
+| Pack | Your plugins (Core + companions) | `tlc-agy-pack` | `agy-skillpack` |
+|---|---|---|---|
+| `mine` | enabled | disabled | enabled |
+| `tlc` | disabled | enabled | enabled |
+| `both` | enabled | enabled | enabled |
+
+Third-party plugins (other than `tlc-agy-pack`) and standalone skills in `~/.agents/skills` are never modified.

@@ -21,7 +21,8 @@ Leva cerca de 10 segundos (a varredura de links do vault é a parte lenta). Cód
 
 | Área | Checagem |
 |---|---|
-| plugin | `gabriel-agy-suite` e quaisquer plugins complementares em `~/.gemini/config/plugins/` instalados (sem symlink), ligados (`agy plugin list`), idênticos ao clone local quando encontrado (`~/Workspace/pessoal/`, `~/AI_Workspace/`, etc.), sem plugins monolíticos antigos ativos e passando em `agy plugin validate --strict` |
+| plugin | `gabriel-agy-suite` e quaisquer plugins complementares em `~/.gemini/config/plugins/` instalados (sem symlink), ligados (`agy plugin list` — plugins desligados de propósito pelo `agy-skillpack` viram `ℹ️`), idênticos ao clone local quando encontrado (`~/Workspace/pessoal/`, `~/AI_Workspace/`, etc.), sem plugins monolíticos antigos ativos e passando em `agy plugin validate --strict` |
+| skillpack | lê `~/.gemini/skillpack.json` (ausente = `mine`; corrompido = ❌), reporta o pack ativo e verifica se o `tlc-agy-pack` instalado bate com o `tlc_commit` registrado no estado |
 | hooks | para todo plugin com `hooks.json`, valida o JSON e confere se todos os scripts `./hooks/...` citados existem |
 | mcp | token do MCP do Obsidian configurado em `~/.gemini/config/mcp_config.json` ou no plugin `mcp-tools-istefox` do vault, e se o servidor responde (`vault.py status`) |
 | vault | links quebrados e notas órfãs no vault ativo (via `vault.py links`) |
@@ -31,7 +32,9 @@ Leva cerca de 10 segundos (a varredura de links do vault é a parte lenta). Cód
 | segredos | permissão de `~/.secrets` e `mcp_config.json`, credenciais soltas em `~/Downloads`, segredos em texto puro em `~/.gemini/config/config.json` (só a regra, nunca o valor) |
 | terceiros | resumo numa linha ℹ️ dos problemas achados nos plugins de terceiros (detalhes em `--json`) |
 
-**Plugins do usuário × de terceiros.** São do usuário o `gabriel-agy-suite`, os monolíticos antigos (`agent-skills`, `antigravity-skills`) e todo plugin cujo `plugin.json` tem o mesmo dono de repositório GitHub ou o mesmo autor do Core. Os demais (ex.: plugins oficiais do Google) passam pelas mesmas checagens, mas o usuário não os edita: seus ❌/⚠️ viram a linha `ℹ️ [terceiros]` e nunca mudam o código de saída.
+**Plugins do usuário × de terceiros.** São do usuário o `gabriel-agy-suite`, o `agy-skillpack`, os monolíticos antigos (`agent-skills`, `antigravity-skills`) e todo plugin cujo `plugin.json` tem o mesmo dono de repositório GitHub ou o mesmo autor do Core. Os demais (ex.: `tlc-agy-pack` e plugins oficiais do Google) passam pelas mesmas checagens, mas o usuário não os edita: seus ❌/⚠️ viram a linha `ℹ️ [terceiros]` e nunca mudam o código de saída.
+
+**Integração com `agy-skillpack`.** Quando `~/.gemini/skillpack.json` registra plugins desligados pelo pack atual (por exemplo `gabriel-agy-suite` e complementares em modo `tlc`, ou `tlc-agy-pack` em modo `mine`), o `doctor.py` reporta esses desligamentos como `ℹ️` (não `⚠️` nem `❌`) e continua funcionando mesmo com o Core desligado porque plugins desabilitados mantêm seus arquivos em disco. Em uma máquina limpa, o código de saída é `0` em qualquer pack (`mine`, `tlc` ou `both`).
 
 O `agy plugin validate` não confere o campo `tools` dos agentes: nome fora do registro só falha quando o agente é chamado (`tool ... not found in registry`). Por isso a lista de nomes aceitos fica em `AGENT_TOOLS` no `doctor.py`.
 

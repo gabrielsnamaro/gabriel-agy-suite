@@ -34,8 +34,12 @@ for _stream in (sys.stdout, sys.stderr):
 
 HOME = os.path.expanduser("~")
 CORE_PLUGIN_NAME = "gabriel-agy-suite"
+SWITCHER_PLUGIN_NAME = "agy-skillpack"
+TLC_PLUGIN_NAME = "tlc-agy-pack"
 LEGACY_PLUGINS = ("agent-skills", "antigravity-skills")
+SKILLPACK_PACKS = ("mine", "tlc", "both")
 PLUGINS_DIR = f"{HOME}/.gemini/config/plugins"
+SKILLPACK_STATE = f"{HOME}/.gemini/skillpack.json"
 STANDALONE_SKILLS_DIR = f"{HOME}/.agents/skills"
 INSTALLED = f"{PLUGINS_DIR}/{CORE_PLUGIN_NAME}"
 SELF_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -177,13 +181,14 @@ def _detect_clone(plugin_name):
     return None
 
 
-def _discover_installed_plugins():
+def _discover_installed_plugins(plugins_dir=None):
     """Lista diretórios de plugins instalados em ~/.gemini/config/plugins/ com plugin.json."""
+    base_dir = plugins_dir or PLUGINS_DIR
     found = []
-    if not os.path.isdir(PLUGINS_DIR):
+    if not os.path.isdir(base_dir):
         return found
-    for entry in sorted(os.listdir(PLUGINS_DIR)):
-        full = os.path.join(PLUGINS_DIR, entry)
+    for entry in sorted(os.listdir(base_dir)):
+        full = os.path.join(base_dir, entry)
         if os.path.isdir(full) and os.path.isfile(os.path.join(full, "plugin.json")):
             found.append((entry, full))
     # Garante Core primeiro na saída
@@ -207,10 +212,10 @@ def _plugin_identity(plugin_dir):
     return (owner.group(1).lower() if owner else None), author
 
 
-def _own_plugins(installed_list):
+def _own_plugins(installed_list, core_root=None):
     """Plugins do usuário: o Core, os monolíticos antigos e os que têm o mesmo dono de repositório
     GitHub ou o mesmo autor do Core. Os demais são de terceiros: o usuário não os edita."""
-    owner, author = _plugin_identity(SELF_ROOT)
+    owner, author = _plugin_identity(core_root or SELF_ROOT)
     if owner is None and author is None:
         owner, author = _plugin_identity(INSTALLED)
     own = {CORE_PLUGIN_NAME, *LEGACY_PLUGINS}
@@ -219,6 +224,54 @@ def _own_plugins(installed_list):
         if (owner and p_owner == owner) or (author and p_author == author):
             own.add(name)
     return own
+
+
+def _load_skillpack_state(state_path=None):
+    """Lê ~/.gemini/skillpack.json. Retorna (dict_estado, erro_str, existe_bool)."""
+    path = state_path or SKILLPACK_STATE
+    if not os.path.isfile(path):
+        return {
+            "pack": "mine",
+            "changed": None,
+            "tlc_commit": None,
+            "tlc_clone": None,
+            "disabled_plugins": [],
+        }, None, False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return None, str(exc), True
+    if not isinstance(data, dict) or data.get("pack") not in SKILLPACK_PACKS:
+        return None, f'esperado objeto JSON com "pack" em {", ".join(SKILLPACK_PACKS)}', True
+    disabled = data.get("disabled_plugins", [])
+    if not isinstance(disabled, list) or not all(isinstance(p, str) for p in disabled):
+        return None, '"disabled_plugins" deve ser uma lista de nomes de plugins', True
+    return {
+        "pack": data["pack"],
+        "changed": data.get("changed"),
+        "tlc_commit": data.get("tlc_commit"),
+        "tlc_clone": data.get("tlc_clone"),
+        "disabled_plugins": disabled,
+    }, None, True
+
+
+def _extract_version_commit(version):
+    """Extrai o sufixo de commit em versões SemVer com build metadata (ex.: '0.1.0+790fa0e' -> '790fa0e')."""
+    if not isinstance(version, str) or "+" not in version:
+        return None
+    commit = version.split("+", 1)[1].strip()
+    return commit or None
+
+
+def _intentionally_disabled_plugins(sp_state):
+    """Conjunto de plugins desligados de propósito pelo pack atual do skillpack."""
+    if not isinstance(sp_state, dict):
+        return set()
+    disabled = set(sp_state.get("disabled_plugins") or [])
+    if sp_state.get("pack") == "mine":
+        disabled.add(TLC_PLUGIN_NAME)
+    return disabled
 
 
 OWN_PLUGINS = _own_plugins(_discover_installed_plugins())
@@ -255,6 +308,10 @@ def check_plugins():
         except ValueError:
             plugins_map = None
 
+    sp_state, sp_err, sp_exists = _load_skillpack_state()
+    intentionally_disabled = _intentionally_disabled_plugins(sp_state)
+    active_pack = sp_state["pack"] if sp_state else None
+
     installed_list = _discover_installed_plugins()
     installed_names = {name for name, _ in installed_list}
     if plugins_map is None:
@@ -278,8 +335,11 @@ def check_plugins():
             if not info:
                 add_for(name, "plugin", "⚠️", f"{name} existe em {PLUGINS_DIR} mas não aparece em `agy plugin list`")
             elif not info.get("enabled"):
-                add_for(name, "plugin", "⚠️" if name != CORE_PLUGIN_NAME else "❌",
-                        f"plugin {name} instalado mas desligado", f"agy plugin enable {name}")
+                if name in intentionally_disabled:
+                    add("plugin", "ℹ️", f"plugin {name} desligado de propósito pelo skillpack (pack `{active_pack}`)")
+                else:
+                    add_for(name, "plugin", "⚠️" if name != CORE_PLUGIN_NAME else "❌",
+                            f"plugin {name} instalado mas desligado", f"agy plugin enable {name}")
             else:
                 add_for(name, "plugin", "✅", f"{name} ligado ({len(info.get('skills', []))} skills, "
                         f"{len(info.get('agents', []))} agentes)")
@@ -305,6 +365,59 @@ def check_plugins():
             msg = tail[-1][:200] if tail else "erro desconhecido"
             add_for(name, "plugin", "❌", f"{name}: agy plugin validate --strict falhou: {msg}",
                     f"agy plugin validate {clone or inst_dir} --strict")
+
+    check_skillpack(plugins_map, installed_names, sp_state, sp_err, sp_exists)
+
+
+def check_skillpack(plugins_map, installed_names, sp_state, sp_err, sp_exists):
+    """Verifica consistência entre ~/.gemini/skillpack.json e o plugin tlc-agy-pack."""
+    if sp_err is not None:
+        add("skillpack", "❌", f"{SKILLPACK_STATE}: arquivo de estado corrompido ({sp_err})",
+            "corrigir ou remover o arquivo e rodar `agy-skillpack use mine`")
+        return
+
+    tlc_installed = TLC_PLUGIN_NAME in installed_names
+    switcher_installed = SWITCHER_PLUGIN_NAME in installed_names
+    if not sp_exists and not tlc_installed and not switcher_installed:
+        return
+
+    pack = sp_state["pack"]
+    state_commit = sp_state.get("tlc_commit")
+    commit_suffix = f" (tlc commit `{state_commit}`)" if state_commit else ""
+    add("skillpack", "✅", f"pack ativo: `{pack}`{commit_suffix}")
+
+    if sp_exists and not switcher_installed:
+        add("skillpack", "⚠️", f"plugin `{SWITCHER_PLUGIN_NAME}` não está instalado",
+            f"agy-skillpack use {pack}")
+
+    if pack in ("tlc", "both"):
+        if not tlc_installed:
+            add("skillpack", "❌", f"pack `{pack}` exige `{TLC_PLUGIN_NAME}`, mas o plugin não está instalado",
+                f"agy-skillpack use {pack}")
+            return
+        if plugins_map is not None:
+            info = plugins_map.get(TLC_PLUGIN_NAME)
+            if info and not info.get("enabled"):
+                add("skillpack", "❌", f"pack `{pack}` espera `{TLC_PLUGIN_NAME}` ligado, mas está desligado",
+                    f"agy-skillpack use {pack}")
+
+    if tlc_installed:
+        tlc_meta = load_json(os.path.join(PLUGINS_DIR, TLC_PLUGIN_NAME, "plugin.json")) or {}
+        tlc_ver = tlc_meta.get("version")
+        installed_commit = _extract_version_commit(tlc_ver)
+        if state_commit:
+            if installed_commit == state_commit:
+                add("skillpack", "✅", f"{TLC_PLUGIN_NAME} bate com o commit `{state_commit}` de skillpack.json")
+            else:
+                severity = "❌" if pack in ("tlc", "both") else "⚠️"
+                add("skillpack", severity,
+                    f"{TLC_PLUGIN_NAME} instalado (versão `{tlc_ver or 'desconhecida'}`) difere do commit "
+                    f"`{state_commit}` registrado em skillpack.json",
+                    f"agy-skillpack use {pack}")
+        else:
+            add("skillpack", "⚠️",
+                f"{TLC_PLUGIN_NAME} instalado (versão `{tlc_ver or 'desconhecida'}`) sem `tlc_commit` em skillpack.json",
+                f"agy-skillpack use {pack}")
 
 
 # ------------------------------------------------------------------ hooks de plugins

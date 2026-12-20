@@ -1,0 +1,51 @@
+# Tech Leads Club skills packaged by `agy-skillpack use tlc` and `agy-skillpack use both`.
+# One skill name per line: the folder name under packages/skills-catalog/skills/(<category>)/
+# of the TLC clone. Blank lines and `#` comments are ignored; a line `*` alone means every TLC skill.
+# The `skillpack` skill itself lives in the generated `agy-skillpack` plugin, so it is not listed here.
+
+# development
+tlc-discover
+tlc-prd
+tlc-plan
+tlc-implement
+tlc-spec-lean
+tlc-spec-driven
+tlc-tickets
+tlc-trace
+spec-driven-eval
+coding-guidelines
+not-your-babysitter
+codenavi
+docs-writer
+harness-eval
+gh-address-comments
+
+# review and decisions
+the-fool
+the-jury
+the-judge
+
+# security
+security-best-practices
+security-threat-model
+
+# writing and skills
+create-adr
+create-rfc
+create-technical-design-doc
+skill-architect
+skill-validator
+subagent-creator
+
+# diagrams and CI
+mermaid-studio
+excalidraw-studio
+gh-fix-ci
+
+# architecture
+coupling-analysis
+domain-analysis
+
+# other
+vercel-deploy
+learning-opportunities

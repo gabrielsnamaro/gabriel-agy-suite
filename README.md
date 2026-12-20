@@ -11,6 +11,8 @@ This repository is the canonical source of the plugin: skills, subagents, rules,
 | `shared/regras.md` | Universal rules (`R0–R29`) and ambiguity alerts (`A1–A11`) referenced by all skills and subagents |
 | `skills/<name>/` | Global skills (`SKILL.md` and optional `scripts/`) |
 | `agents/<name>.md` | Subagents invoked by skills via `invoke_subagent` |
+| `tools/agy-skillpack/` | Antigravity skill-pack switcher (`skillpack.py`, `tlc.txt`, `SKILL.md.tmpl`) |
+| `tests/` | Automated unit and integration tests (`python3 -m unittest discover -s tests`) |
 
 ## Edit and Install
 
@@ -58,12 +60,54 @@ When present, `vault.py --vault <name>`, `vault.py use <name> --sync-mcp`, `vaul
 
 This plugin ships `hooks/obsidian_mcp_start.py` and registers `obsidian-mcp-start` in `hooks.json` with `"enabled": false` by default. When enabled, it launches Obsidian (in headless `xvfb-run` mode on Linux when available) whenever the local MCP Connector port (`127.0.0.1:27200`) is down. On Linux, `python3 hooks/obsidian_mcp_start.py --open-visible %U` stops any hidden instance and opens Obsidian with a normal window.
 
+## Skill-Pack Switcher (`agy-skillpack`)
+
+`tools/agy-skillpack/skillpack.py` switches Antigravity between your plugins (`mine`), the Tech Leads Club (TLC) skill pack (`tlc`), or both (`both`). Because Antigravity ignores symlinked plugins and toggles customizations per plugin, the tool generates two real plugins under `~/.cache/agy-skillpack/` and installs them with `agy plugin install`:
+
+- `tlc-agy-pack`: third-party plugin built from a local clone of [tech-leads-club/agent-skills](https://github.com/tech-leads-club/agent-skills) and `tools/agy-skillpack/tlc.txt` (includes TLC's `LICENSE`; version `0.1.0+<commit>`).
+- `agy-skillpack`: own plugin (same author and repository as Core, always enabled) exposing only `/skillpack` so you can switch back from inside Antigravity even in `tlc` mode.
+
+| Pack | Your plugins (Core + companions) | `tlc-agy-pack` | `agy-skillpack` |
+|---|---|---|---|
+| `mine` | enabled | disabled | enabled |
+| `tlc` | disabled | enabled | enabled |
+| `both` | enabled | enabled | enabled |
+
+Your plugins are discovered by reusing `skills/doctor/scripts/doctor.py`'s ownership logic (`_plugin_identity` / `_own_plugins`). Third-party plugins (other than `tlc-agy-pack`) and standalone skills in `~/.agents/skills/` are never modified; `status` reports standalone skills in `~/.agents/skills/` as info because Antigravity loads them in every pack.
+
+### Setup and Usage
+
+```bash
+# 1. Clone the Tech Leads Club skills repo (~/Workspace/pessoal/tlc-agent-skills or ~/AI_Workspace/tlc-agent-skills is auto-detected)
+git clone https://github.com/tech-leads-club/agent-skills ~/Workspace/pessoal/tlc-agent-skills
+
+# 2. Expose the CLI without touching ~/.local/bin/skillpack
+ln -sf ~/Workspace/pessoal/gabriel-agy-suite/tools/agy-skillpack/skillpack.py ~/.local/bin/agy-skillpack
+
+# 3. Inspect or switch packs (shorthand: `agy-skillpack tlc`)
+agy-skillpack status
+agy-skillpack use tlc [--dry-run]
+agy-skillpack use both [--dry-run]
+agy-skillpack use mine [--dry-run]
+agy-skillpack list [mine|tlc|both]
+agy-skillpack update tlc [--apply]
+```
+
+Pass `--tlc-clone <path>` (or set `AGY_SKILLPACK_TLC_CLONE`) if the TLC clone lives in a non-standard directory. State is stored in `~/.gemini/skillpack.json` (missing = `mine`, corrupt = exit 2); switching back to `mine` or `both` re-enables only the plugins `agy-skillpack` itself disabled. In open Antigravity sessions, skills, subagents, and rules switch on the next turn (run `/skills reload` in the CLI TUI if slash autocomplete needs refreshing); restart sessions so lifecycle hooks match too.
+
+Run the test suite with:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
 ## Companion Add-On Plugins
 
 Additional domain- or team-specific plugins can be installed side-by-side under `~/.gemini/config/plugins/<other-plugin>/`. Antigravity merges `rules/AGENTS.md`, `skills/`, and `agents/` across enabled plugins.
 
 When running `skills/doctor/scripts/doctor.py`, Core automatically:
 - validates all installed plugins under `~/.gemini/config/plugins/` and their `hooks.json` files;
+- reads `~/.gemini/skillpack.json`, treating plugins intentionally disabled by the active pack as `ℹ️` instead of `⚠️`/`❌`, and verifying that installed `tlc-agy-pack` matches the `tlc_commit` recorded in state;
 - checks for cross-plugin skill or subagent name collisions (reported as `❌` errors when one of your plugins is involved), while standalone overlaps in `~/.agents/skills/` are reported as `ℹ️` info only;
 - executes any optional `shared/doctor_ext.py --json` check script shipped by your companion plugins.
 
