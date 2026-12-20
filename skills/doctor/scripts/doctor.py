@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""Diagnóstico da infraestrutura de agentes (Antigravity + plugins instalados + vault) do usuário.
+Só lê; não corrige nada. Nunca imprime valor de segredo.
+
+Descobre automaticamente o plugin Core (`gabriel-agy-suite`) e quaisquer plugins complementares
+instalados em `~/.gemini/config/plugins/`, verifica colisões de nomes entre plugins e executa
+ganchos opcionais `shared/doctor_ext.py --json` que plugins complementares forneçam.
+
+Uso: doctor.py [--json]
+Saída: ✅ ok, ⚠️ atenção, ❌ quebrado. Código de saída 1 se houver ❌.
+"""
+import filecmp
+import glob
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+HOME = os.path.expanduser("~")
+CORE_PLUGIN_NAME = "gabriel-agy-suite"
+PLUGINS_DIR = f"{HOME}/.gemini/config/plugins"
+INSTALLED = f"{PLUGINS_DIR}/{CORE_PLUGIN_NAME}"
+SELF_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+MCP_CONFIG = f"{HOME}/.gemini/config/mcp_config.json"
+AGY = shutil.which("agy") or (f"{HOME}/.gemini/bin/agy.exe" if os.name == "nt" else f"{HOME}/.gemini/bin/agy")
+VAULT_PY = f"{SELF_ROOT}/skills/obsidian/scripts/vault.py"
+SCAN_PY = f"{SELF_ROOT}/skills/varrer-segredos/scripts/scan.py"
+
+# Níveis que o campo `model` dos agentes aceita (`agy plugin validate` recusa nome de modelo).
+MODEL_TIERS = {"pro", "flash", "flash_lite", "inherit"}
+# Ferramentas que um subagente consegue iniciar. O `agy plugin validate` não confere o campo
+# `tools`: nome fora do registro só falha na chamada ("tool ... not found in registry").
+AGENT_TOOLS = {
+    "view_file", "write_file", "edit_file", "run_command", "manage_task",
+    "read_url_content", "search_web", "send_message", "grep_search",
+    "list_dir", "find_by_name", "write_to_file", "replace_file_content",
+}
+COMPARE_IGNORED = [".git", "__pycache__"]
+
+results = []
+
+
+def add(area, status, msg, fix=""):
+    results.append({"area": area, "status": status, "msg": msg, "fix": fix})
+
+
+def run(cmd, stdin=None, cwd=None, timeout=60):
+    try:
+        p = subprocess.run(
+            cmd, input=stdin, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", cwd=cwd, timeout=timeout,
+        )
+        return p.returncode, p.stdout or "", p.stderr or ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 99, "", str(exc)
+
+
+def load_json(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def frontmatter(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            m = re.match(r"^---\n(.*?)\n---\n", fh.read(), re.S)
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def _detect_vault():
+    """Detecta a raiz do vault Obsidian ativo (respeitando env, vaults padrão e obsidian.json)."""
+    env_vault = os.environ.get("OBSIDIAN_VAULT")
+    if env_vault and os.path.isdir(os.path.expanduser(env_vault)):
+        return os.path.expanduser(env_vault)
+    for c in (
+        f"{HOME}/Knowledge/Main_Vault/Main Vault",
+        f"{HOME}/Documents/Base_de_Conhecimento",
+    ):
+        if os.path.isdir(c):
+            return c
+    first_valid = None
+    for cfg_path in (
+        f"{HOME}/.config/obsidian/obsidian.json",
+        f"{HOME}/.var/app/md.obsidian.Obsidian/config/obsidian/obsidian.json",
+    ):
+        data = load_json(cfg_path)
+        vaults = (data.get("vaults") or {}) if isinstance(data, dict) else {}
+        for info in vaults.values():
+            if not isinstance(info, dict):
+                continue
+            path = info.get("path")
+            if path and os.path.isdir(path):
+                if info.get("open"):
+                    return path
+                if first_valid is None:
+                    first_valid = path
+    return first_valid or f"{HOME}/Knowledge/Main_Vault/Main Vault"
+
+
+def _detect_clone(plugin_name):
+    """Detecta o clone local de um plugin pelo nome."""
+    for c in (
+        f"{HOME}/AI_Workspace/{plugin_name}",
+        f"{HOME}/dev/pessoal/{plugin_name}",
+        f"C:/projetos/Projetos_Pessoais/{plugin_name}",
+    ):
+        if os.path.isdir(c):
+            return c
+    return None
+
+
+def _discover_installed_plugins():
+    """Lista diretórios de plugins instalados em ~/.gemini/config/plugins/ com plugin.json."""
+    found = []
+    if not os.path.isdir(PLUGINS_DIR):
+        return found
+    for entry in sorted(os.listdir(PLUGINS_DIR)):
+        full = os.path.join(PLUGINS_DIR, entry)
+        if os.path.isdir(full) and os.path.isfile(os.path.join(full, "plugin.json")):
+            found.append((entry, full))
+    # Garante Core primeiro na saída
+    found.sort(key=lambda pair: (0 if pair[0] == CORE_PLUGIN_NAME else 1, pair[0]))
+    return found
+
+
+VAULT = _detect_vault()
+
+
+# ------------------------------------------------------------------ plugins
+
+def _diff_files(cmp, prefix=""):
+    out = [prefix + n for n in cmp.left_only + cmp.right_only + cmp.diff_files + cmp.funny_files]
+    for name, sub in cmp.subdirs.items():
+        out += _diff_files(sub, f"{prefix}{name}/")
+    return out
+
+
+def check_plugins():
+    plugins_map = None
+    code, out, _ = run([AGY, "plugin", "list", "--json"], timeout=30)
+    if code == 0:
+        try:
+            plugins_map = {p.get("name"): p for p in json.loads(out)}
+        except ValueError:
+            plugins_map = None
+
+    installed_list = _discover_installed_plugins()
+    if plugins_map is None:
+        add("plugin", "❌", "não foi possível rodar `agy plugin list`", f"conferir o agy em {AGY}")
+    elif CORE_PLUGIN_NAME not in plugins_map:
+        clone = _detect_clone(CORE_PLUGIN_NAME) or f"{HOME}/AI_Workspace/{CORE_PLUGIN_NAME}"
+        add("plugin", "❌", f"plugin {CORE_PLUGIN_NAME} não está instalado", f"agy plugin install {clone}")
+
+    for name, inst_dir in installed_list:
+        if os.path.islink(inst_dir):
+            add("plugin", "❌", f"{name}: instalado via link simbólico (Antigravity ignora symlinks)",
+                f"remover o link e rodar `agy plugin install <clone-de-{name}>`")
+
+        if plugins_map is not None:
+            info = plugins_map.get(name)
+            if not info:
+                add("plugin", "⚠️", f"{name} existe em {PLUGINS_DIR} mas não aparece em `agy plugin list`")
+            elif not info.get("enabled"):
+                add("plugin", "⚠️" if name != CORE_PLUGIN_NAME else "❌",
+                    f"plugin {name} instalado mas desligado", f"agy plugin enable {name}")
+            else:
+                add("plugin", "✅", f"{name} ligado ({len(info.get('skills', []))} skills, "
+                    f"{len(info.get('agents', []))} agentes)")
+
+        clone = _detect_clone(name)
+        if clone is None:
+            if name == CORE_PLUGIN_NAME:
+                add("plugin", "⚠️", f"clone de {name} não encontrado (esperado em ~/AI_Workspace/{name})",
+                    f"clonar o repositório para editar o plugin na fonte")
+        else:
+            changed = _diff_files(filecmp.dircmp(clone, inst_dir, ignore=COMPARE_IGNORED))
+            if changed:
+                add("plugin", "⚠️", f"{name}: cópia instalada difere do clone em {len(changed)} arquivo(s): "
+                    + ", ".join(changed[:5]), f"agy plugin install {clone}")
+            else:
+                add("plugin", "✅", f"{name}: cópia instalada idêntica ao clone")
+
+        code, out, err = run([AGY, "plugin", "validate", inst_dir, "--strict"], timeout=60)
+        if code == 0:
+            add("plugin", "✅", f"{name}: agy plugin validate --strict passou")
+        else:
+            tail = (out + err).strip().splitlines()
+            msg = tail[-1][:200] if tail else "erro desconhecido"
+            add("plugin", "❌", f"{name}: agy plugin validate --strict falhou: {msg}",
+                f"agy plugin validate {clone or inst_dir} --strict")
+
+
+# ------------------------------------------------------------------ MCP / vault
+
+def _vault_has_mcp_token(vault_path):
+    data_path = os.path.join(vault_path, ".obsidian", "plugins", "mcp-tools-istefox", "data.json")
+    data = load_json(data_path)
+    if not isinstance(data, dict):
+        return False
+    transport = data.get("mcpTransport")
+    if not isinstance(transport, dict):
+        return False
+    if transport.get("bearerToken"):
+        return True
+    tokens = transport.get("tokens") or []
+    return bool(tokens and isinstance(tokens[0], dict) and tokens[0].get("token"))
+
+
+def check_mcp_vault():
+    cfg = load_json(MCP_CONFIG)
+    srv = None
+    if isinstance(cfg, dict):
+        servers = cfg.get("mcpServers", {})
+        if isinstance(servers, dict):
+            srv = servers.get("obsidian") or servers.get("mcp-tools-istefox")
+
+    vault_token = _vault_has_mcp_token(VAULT)
+    cfg_token = bool(srv and (srv.get("headers") or {}).get("Authorization"))
+
+    if cfg_token:
+        add("mcp", "✅", "MCP do Obsidian configurado em mcp_config.json, com token")
+    elif vault_token:
+        add("mcp", "✅", "token do MCP disponível no plugin do vault (vault.py consegue conectar ao Obsidian)")
+        if cfg is not None and not srv:
+            add("mcp", "⚠️", f"{MCP_CONFIG} não declara `mcp-tools-istefox` (sessão nativa do agy fica sem MCP direto)",
+                f"adicionar `mcp-tools-istefox` em {MCP_CONFIG} se quiser MCP nativo")
+    elif cfg is None:
+        add("mcp", "⚠️", f"{MCP_CONFIG} ausente e nenhum token encontrado no plugin do vault: vault.py usará o disco",
+            "configurar o plugin mcp-tools-istefox no Obsidian ou criar mcp_config.json")
+    else:
+        add("mcp", "⚠️", "MCP do Obsidian sem token configurado (vault.py usará o disco)",
+            f"acrescentar o header Authorization em {MCP_CONFIG} ou habilitar mcp-tools-istefox no vault")
+
+    code, out, _ = run([sys.executable, VAULT_PY, "status"], timeout=20)
+    if code == 0 and "MCP ativo" in out:
+        add("mcp", "✅", "servidor MCP responde (vault.py status)")
+    else:
+        add("mcp", "⚠️", "servidor MCP não responde: o vault.py vai usar o disco",
+            "abrir o Obsidian (o plugin sobe o servidor)")
+
+    if not os.path.isdir(VAULT):
+        add("vault", "❌", f"vault não encontrado em {VAULT}")
+        return
+
+    code, out, _ = run([sys.executable, VAULT_PY, "links", "--limit", "50"], timeout=90)
+    broken = re.search(r'"total_broken_links":(\d+)', out)
+    orphans = re.search(r'"total_orphaned":(\d+)', out)
+    if broken:
+        n = int(broken.group(1))
+        add("vault", "✅" if n == 0 else "⚠️", f"{n} link(s) quebrado(s) no vault",
+            "" if n == 0 else "rodar `vault.py links` e corrigir")
+    else:
+        m = re.search(r"== links quebrados ==(.*?)(?:== notas órfãs ==|$)", out, re.S)
+        if m:
+            lines = [l for l in m.group(1).strip().splitlines() if l.strip()]
+            n = len(lines)
+            add("vault", "✅" if n == 0 else "⚠️", f"{n} link(s) quebrado(s) no vault",
+                "" if n == 0 else "rodar `vault.py links` e corrigir")
+    if orphans:
+        n = int(orphans.group(1))
+        add("vault", "✅" if n == 0 else "⚠️", f"{n} nota(s) órfã(s) no vault",
+            "" if n == 0 else "linkar a partir da nota-mapa da pasta")
+    else:
+        m = re.search(r"== notas órfãs ==(.*)$", out, re.S)
+        if m:
+            lines = [l for l in m.group(1).strip().splitlines() if l.strip()]
+            n = len(lines)
+            add("vault", "✅" if n == 0 else "⚠️", f"{n} nota(s) órfã(s) no vault",
+                "" if n == 0 else "linkar a partir da nota-mapa da pasta")
+
+
+# ------------------------------------------------------------------ skills e agentes
+
+def check_skills_and_agents():
+    installed_list = _discover_installed_plugins()
+    if not installed_list:
+        return
+
+    global_skills = {}
+    global_agents = {}
+
+    for plugin_name, inst_dir in installed_list:
+        skill_dirs = sorted(glob.glob(f"{inst_dir}/skills/*") + glob.glob(f"{inst_dir}/projetos/*/skills/*"))
+        local_names = {}
+        for entry in skill_dirs:
+            base = os.path.basename(entry)
+            skill_md = os.path.join(entry, "SKILL.md")
+            if not os.path.isfile(skill_md):
+                continue
+            fm = frontmatter(skill_md)
+            name_m = re.search(r"^name:\s*(\S+)", fm, re.M) if fm else None
+            if not fm or not name_m or not re.search(r"^description:\s*\S", fm, re.M):
+                add("skills", "❌", f"{skill_md}: frontmatter sem name/description", "corrigir o cabeçalho YAML")
+            elif name_m.group(1) != base:
+                add("skills", "⚠️", f"{skill_md}: name `{name_m.group(1)}` diferente da pasta `{base}`")
+            rel_entry = os.path.relpath(entry, inst_dir)
+            local_names.setdefault(base, []).append(rel_entry)
+            if not rel_entry.startswith("projetos" + os.sep) and not rel_entry.startswith("projetos/"):
+                global_skills.setdefault(base, []).append(plugin_name)
+        for k, v in local_names.items():
+            if len(v) > 1:
+                add("skills", "⚠️", f"{plugin_name}: skill `{k}` duplicada em {', '.join(v)}", "manter uma só")
+        add("skills", "✅", f"{plugin_name}: {len(local_names)} skill(s) com frontmatter válido")
+
+        if plugin_name == CORE_PLUGIN_NAME:
+            if os.path.isfile(f"{inst_dir}/shared/regras.md"):
+                add("skills", "✅", "regras comuns (shared/regras.md) presentes")
+            else:
+                add("skills", "❌", "regras comuns ausentes: todas as skills apontam para elas",
+                    "restaurar shared/regras.md no clone e reinstalar")
+
+        # Verifica caminhos ~/.gemini/config/plugins/<qualquer-plugin>/... citados nos markdowns
+        missing = set()
+        for md in glob.glob(f"{inst_dir}/**/*.md", recursive=True):
+            with open(md, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+            for target_plugin, rel in re.findall(r"~/\.gemini/config/plugins/([\w-]+)(/[\w./-]+)", text):
+                rel = rel.rstrip(".")
+                if "<" in rel or "*" in rel:
+                    continue
+                target_inst = os.path.join(PLUGINS_DIR, target_plugin) + rel
+                target_self = (SELF_ROOT + rel) if target_plugin == CORE_PLUGIN_NAME else ""
+                if not (os.path.exists(target_inst) or (target_self and os.path.exists(target_self))):
+                    missing.add(f"{plugin_name}:{os.path.relpath(md, inst_dir)} → {target_plugin}{rel}")
+        if missing:
+            add("skills", "❌", f"{plugin_name}: caminho de plugin citado que não existe: "
+                + "; ".join(sorted(missing)[:6]), "corrigir o caminho")
+        else:
+            add("skills", "✅", f"{plugin_name}: todo caminho de plugin citado existe")
+
+        # Agentes
+        agent_files = sorted(glob.glob(f"{inst_dir}/agents/*.md"))
+        bad = []
+        for path in agent_files:
+            fm = frontmatter(path) or ""
+            base = os.path.basename(path)
+            agent_id = os.path.splitext(base)[0]
+            global_agents.setdefault(agent_id, []).append(plugin_name)
+            model = re.search(r"^model:\s*(\S+)", fm, re.M)
+            tools = re.findall(r"^\s+-\s+(\S+)", fm.split("tools:", 1)[1], re.M) if "tools:" in fm else []
+            if model and model.group(1) not in MODEL_TIERS:
+                bad.append(f"{base}: model `{model.group(1)}` não é nível ({', '.join(sorted(MODEL_TIERS))})")
+            unknown = [t for t in tools if t not in AGENT_TOOLS]
+            if unknown:
+                bad.append(f"{base}: ferramenta fora do registro ({', '.join(unknown)})")
+            if "send_message" not in tools:
+                bad.append(f"{base}: sem send_message (o agente não consegue responder)")
+            if not re.search(r"^subagent:\s*true", fm, re.M):
+                bad.append(f"{base}: sem `subagent: true`")
+        if bad:
+            add("agentes", "❌", f"{plugin_name}: " + "; ".join(bad[:6]),
+                "corrigir o frontmatter no clone e reinstalar")
+        else:
+            add("agentes", "✅", f"{plugin_name}: {len(agent_files)} agente(s) com nível, ferramentas do registro e send_message")
+
+    # Colisões entre plugins instalados lado a lado
+    skill_collisions = {k: v for k, v in global_skills.items() if len(v) > 1}
+    agent_collisions = {k: v for k, v in global_agents.items() if len(v) > 1}
+    if skill_collisions:
+        desc = "; ".join(f"`{k}` ({', '.join(v)})" for k, v in sorted(skill_collisions.items()))
+        add("skills", "❌", f"colisão de skill entre plugins instalados: {desc}",
+            "manter cada nome de skill em apenas um plugin")
+    if agent_collisions:
+        desc = "; ".join(f"`{k}` ({', '.join(v)})" for k, v in sorted(agent_collisions.items()))
+        add("agentes", "❌", f"colisão de agente entre plugins instalados: {desc}",
+            "manter cada nome de agente em apenas um plugin")
+
+
+# ------------------------------------------------------------------ extensões de plugins
+
+def check_plugin_extensions():
+    """Executa ganchos opcionais `shared/doctor_ext.py --json` de quaisquer plugins instalados."""
+    for plugin_name, inst_dir in _discover_installed_plugins():
+        ext = os.path.join(inst_dir, "shared", "doctor_ext.py")
+        if not os.path.isfile(ext):
+            continue
+        code, out, err = run([sys.executable, ext, "--json"], timeout=90)
+        try:
+            items = json.loads(out)
+            if not isinstance(items, list):
+                raise ValueError("JSON não é lista")
+            for item in items:
+                if isinstance(item, dict) and {"area", "status", "msg"} <= set(item):
+                    add(item["area"], item["status"], item["msg"], item.get("fix", ""))
+        except ValueError:
+            detail = (err or out).strip().splitlines()
+            add(f"ext:{plugin_name}", "❌",
+                f"extensão {ext} retornou saída inválida (exit {code}): " + (detail[-1][:160] if detail else ""))
+
+
+# ------------------------------------------------------------------ segredos
+
+def check_secrets():
+    sec = f"{HOME}/.secrets"
+    if os.path.isdir(sec):
+        if os.name != "nt":
+            loose = [p for p in [sec] + glob.glob(f"{sec}/**", recursive=True)
+                     if os.path.isdir(p) and stat.S_IMODE(os.stat(p).st_mode) & 0o077]
+            add("segredos", "❌" if loose else "✅",
+                f"diretórios em ~/.secrets acessíveis por outros usuários: {', '.join(loose)}" if loose
+                else "~/.secrets restrito ao dono", "chmod 700 nos diretórios" if loose else "")
+        else:
+            add("segredos", "✅", "~/.secrets presente")
+    downloads = glob.glob(f"{HOME}/Downloads/client_secret*.json") + glob.glob(f"{HOME}/Downloads/*credentials*.json")
+    if downloads:
+        add("segredos", "⚠️", f"{len(downloads)} credencial(is) solta(s) em ~/Downloads", "mover para ~/.secrets ou apagar")
+    if os.name != "nt" and os.path.isfile(MCP_CONFIG) and stat.S_IMODE(os.stat(MCP_CONFIG).st_mode) & 0o077:
+        add("segredos", "⚠️", f"{MCP_CONFIG} (guarda o token do MCP) legível por outros usuários", f"chmod 600 {MCP_CONFIG}")
+    cfg = f"{HOME}/.gemini/config/config.json"
+    if os.path.isfile(cfg):
+        code, out, _ = run([sys.executable, SCAN_PY, os.path.dirname(cfg), "--json"], timeout=120)
+        try:
+            found = [f for f in json.loads(out)["findings"]
+                     if f["level"] == "ERRO" and f["where"] == os.path.basename(cfg)]
+        except (ValueError, KeyError):
+            found = []
+        if found:
+            rules = sorted({f["rule"] for f in found})
+            add("segredos", "⚠️", f"{cfg}: {len(found)} segredo(s) em texto puro ({', '.join(rules)})",
+                "rotacionar a credencial e limpar a entrada (valor não exibido)")
+
+
+def main():
+    for fn in (check_plugins, check_mcp_vault, check_skills_and_agents, check_plugin_extensions, check_secrets):
+        try:
+            fn()
+        except Exception as exc:  # um bloco quebrado não pode esconder os outros
+            add(fn.__name__, "❌", f"a própria checagem falhou: {exc}")
+    if "--json" in sys.argv:
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+    else:
+        order = {"❌": 0, "⚠️": 1, "✅": 2}
+        n = {s: sum(r["status"] == s for r in results) for s in order}
+        print(f"doctor — {n['❌']} quebrado(s), {n['⚠️']} atenção, {n['✅']} ok\n")
+        for r in sorted(results, key=lambda r: order[r["status"]]):
+            print(f"{r['status']} [{r['area']}] {r['msg']}" + (f"\n     → {r['fix']}" if r["fix"] else ""))
+    sys.exit(1 if any(r["status"] == "❌" for r in results) else 0)
+
+
+if __name__ == "__main__":
+    main()
